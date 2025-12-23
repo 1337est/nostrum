@@ -1,6 +1,4 @@
 //  * TODO:
-//  *  0. Make a build directory to put all the garbage inside.
-//  *  1. Document to understand what is going on in the C89 files, and Makefile
 //  *  2. Make my relational database with all the tables and connecting bits.
 //  *  3. Make a basic main.zig file
 //  *  4. Generates a blank text file when run formatted: `YYYYMMDD.md`
@@ -25,28 +23,72 @@ const std = @import("std");
 const nostrum = @import("nostrum");
 
 pub fn main() !void {
-    // Prints to stderr, ignoring potential errors.
-    std.debug.print("All your {s} are belong to us.\n", .{"codebase"});
-    try nostrum.bufferedPrint();
-}
+    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa_state.deinit();
+    const gpa = gpa_state.allocator();
 
-test "simple test" {
-    const gpa = std.testing.allocator;
-    var list: std.ArrayList(i32) = .empty;
-    defer list.deinit(gpa); // Try commenting this out and see if zig detects the memory leak!
-    try list.append(gpa, 42);
-    try std.testing.expectEqual(@as(i32, 42), list.pop());
-}
+    // Compute today's date once (UTC)
+    var date_buf: [8]u8 = undefined;
+    const ymd = nostrum.todayYYYYMMDD(&date_buf);
 
-test "fuzz example" {
-    const Context = struct {
-        fn testOne(context: @This(), input: []const u8) anyerror!void {
-            _ = context;
-            // Try passing `--fuzz` to `zig build test` and see if it manages to fail this test case!
-            try std.testing.expect(!std.mem.eql(u8, "canyoufindme", input));
-        }
-    };
-    try std.testing.fuzz(Context{}, Context.testOne, .{});
+    var daily = try nostrum.loadTasksFromFile(gpa, .daily, "tasks/daily.txt");
+    defer nostrum.freeTasks(gpa, &daily);
+
+    var weekly = try nostrum.loadTasksFromFile(gpa, .weekly, "tasks/weekly.txt");
+    defer nostrum.freeTasks(gpa, &weekly);
+
+    var monthly = try nostrum.loadTasksFromFile(gpa, .monthly, "tasks/monthly.txt");
+    defer nostrum.freeTasks(gpa, &monthly);
+
+    var quarterly = try nostrum.loadTasksFromFile(gpa, .quarterly, "tasks/quarterly.txt");
+    defer nostrum.freeTasks(gpa, &quarterly);
+
+    var yearly = try nostrum.loadTasksFromFile(gpa, .yearly, "tasks/yearly.txt");
+    defer nostrum.freeTasks(gpa, &yearly);
+
+    const total =
+        daily.items.len +
+        weekly.items.len +
+        monthly.items.len +
+        quarterly.items.len +
+        yearly.items.len;
+
+    var all = try gpa.alloc(nostrum.Task, total);
+    defer gpa.free(all);
+
+    var i: usize = 0;
+    for (yearly.items) |t| {
+        all[i] = t;
+        i += 1;
+    }
+    for (quarterly.items) |t| {
+        all[i] = t;
+        i += 1;
+    }
+    for (monthly.items) |t| {
+        all[i] = t;
+        i += 1;
+    }
+    for (weekly.items) |t| {
+        all[i] = t;
+        i += 1;
+    }
+    for (daily.items) |t| {
+        all[i] = t;
+        i += 1;
+    }
+
+    const frame = try nostrum.renderTasksFrame(gpa, ymd, all);
+    defer gpa.free(frame);
+
+    var stdout_buf: [64 * 1024]u8 = undefined;
+    var stdout_writer = std.fs.File.stdout().writer(&stdout_buf);
+    const stdout = &stdout_writer.interface;
+
+    try stdout.writeAll(frame);
+    try stdout.flush();
+
+    try nostrum.writeJournalFile(ymd, frame);
 }
 
 //   -- Put list of items in daily, weekly, monthly, quarterly, and yearly with weights
