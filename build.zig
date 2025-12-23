@@ -8,6 +8,8 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/root.zig"),
         .target = target,
     });
+    // For @cImport("sqlite3.h") inside the nostrum module
+    mod.addIncludePath(b.path("sqlite"));
 
     const exe = b.addExecutable(.{
         .name = "nostrum",
@@ -15,10 +17,20 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
+            .link_libc = true, // SQLite needs libc
             .imports = &.{
                 .{ .name = "nostrum", .module = mod },
             },
         }),
+    });
+    exe.root_module.addIncludePath(b.path("sqlite")); // for sqlite3.c includes
+    // Compile sqlite3.c into the executable
+    exe.root_module.addCSourceFile(.{
+        .file = b.path("sqlite/sqlite3.c"),
+        .flags = &.{
+            "-DSQLITE_THREADSAFE=1",
+            "-DSQLITE_OMIT_LOAD_EXTENSION",
+        },
     });
 
     b.installArtifact(exe);
