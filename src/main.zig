@@ -68,8 +68,11 @@ pub fn main() !void {
     const ymd = nostrum.todayYYYYMMDD(&date_buf);
 
     // 3) load tasks from DB (no txt reads anymore)
-    var tasks = try nostrum.loadTasksFromDb(gpa, &db);
+    var tasks = try nostrum.loadDueTasksFromDb(gpa, &db);
     defer nostrum.freeTasks(gpa, &tasks);
+    if (tasks.items.len == 0) {
+        std.debug.print("No tasks due.\n", .{});
+    }
 
     // 4) render + output
     const frame = try nostrum.renderTasksFrame(gpa, ymd, tasks.items);

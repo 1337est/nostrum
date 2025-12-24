@@ -406,6 +406,56 @@ pub fn loadTasksFromDb(gpa: std.mem.Allocator, db: *sqlite.Db) !std.ArrayList(Ta
     return list;
 }
 
+pub fn loadDueTasksFromDb(gpa: std.mem.Allocator, db: *sqlite.Db) !std.ArrayList(Task) {
+    var list: std.ArrayList(Task) = .empty;
+
+    var stmt = try db.prepare(
+        \\SELECT id, name, category, weight, cycle_days
+        \\FROM tasks
+        \\WHERE enabled = 1
+        \\  AND weight >= CAST(cycle_days AS REAL)
+        \\ORDER BY
+        \\  CASE category
+        \\    WHEN 'Y' THEN 0
+        \\    WHEN 'Q' THEN 1
+        \\    WHEN 'M' THEN 2
+        \\    WHEN 'W' THEN 3
+        \\    WHEN 'D' THEN 4
+        \\    ELSE 5
+        \\  END,
+        \\  (weight / CAST(cycle_days AS REAL)) DESC,
+        \\  weight DESC,
+        \\  name ASC;
+    );
+    defer stmt.finalize();
+
+    while (true) {
+        switch (try stmt.step()) {
+            .row => {
+                const id = stmt.columnInt64(0);
+                const name_txt = stmt.columnText(1);
+                const cat_txt = stmt.columnText(2);
+                const weight_db = stmt.columnDouble(3);
+                const cycle_db = stmt.columnInt64(4);
+
+                const name = try gpa.dupe(u8, name_txt);
+                errdefer gpa.free(name);
+
+                try list.append(gpa, .{
+                    .id = id,
+                    .name = name,
+                    .category = try categoryFromDb(cat_txt),
+                    .weight = @as(f32, @floatCast(weight_db)),
+                    .cycle_days = @as(u32, @intCast(cycle_db)),
+                });
+            },
+            .done => break,
+        }
+    }
+
+    return list;
+}
+
 pub fn markTaskDone(db: *sqlite.Db, task_id: i64) !void {
     var stmt = try db.prepare("UPDATE tasks SET weight = 0 WHERE id = ?1;");
     defer stmt.finalize();
