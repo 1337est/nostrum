@@ -1,5 +1,6 @@
 //! src/root.zig
 const std = @import("std");
+pub const sqlite = @import("sqlite.zig");
 
 pub const Category = enum {
     daily,
@@ -26,6 +27,10 @@ pub const Task = struct {
     category: Category,
 };
 
+// -----------------------------------------------------------------------
+// TIME LOGIC
+// -----------------------------------------------------------------------
+
 /// Convert unix seconds (UTC) to "YYYYMMDD" (UTC)
 pub fn yyyymmddFromUnixSeconds(buf: *[8]u8, unix_seconds: u64) []const u8 {
     const epoch_seconds = std.time.epoch.EpochSeconds{ .secs = unix_seconds };
@@ -47,6 +52,10 @@ pub fn todayYYYYMMDD(buf: *[8]u8) []const u8 {
     const unix_seconds: u64 = if (ts <= 0) 0 else @as(u64, @intCast(ts));
     return yyyymmddFromUnixSeconds(buf, unix_seconds);
 }
+
+// -----------------------------------------------------------------------
+// BASIC LOGIC
+// -----------------------------------------------------------------------
 
 fn parseWeightCycle(s: []const u8) !struct { weight: f32, cycle_days: u32 } {
     // expects like "0.33/1" or "1/90"
@@ -179,6 +188,85 @@ pub fn writeJournalFile(ymd: []const u8, content: []const u8) !void {
     try file.writeAll(content);
 }
 
+// -----------------------------------------------------------------------
+// SQL LOGIC
+// -----------------------------------------------------------------------
+
+fn categorySql(cat: Category) []const u8 {
+    // Static strings => safe with SQLITE_STATIC bind.
+    return switch (cat) {
+        .daily => "D",
+        .weekly => "W",
+        .monthly => "M",
+        .quarterly => "Q",
+        .yearly => "Y",
+    };
+}
+
+fn importTasksFileIntoDb(
+    db: *sqlite.Db,
+    gpa: std.mem.Allocator,
+    category: Category,
+    path: []const u8,
+) !void {
+    // Reuse existing parser
+    var list = try loadTasksFromFile(gpa, category, path);
+    defer freeTasks(gpa, &list);
+
+    // UPSERT:
+    // - inserts new tasks
+    // - updates config fields if they change in text file
+    // - DOES NOT overwrite `weight` (state) for existing tasks
+    var stmt = try db.prepare(
+        \\INSERT INTO tasks(name, category, weight_per_day, cycle_days, enabled)
+        \\VALUES(?1, ?2, ?3, ?4, 1)
+        \\ON CONFLICT(category, name) DO UPDATE SET
+        \\  weight_per_day = excluded.weight_per_day,
+        \\  cycle_days     = excluded.cycle_days,
+        \\  enabled        = excluded.enabled;
+    );
+    defer stmt.finalize();
+
+    const cat_txt = categorySql(category);
+
+    for (list.items) |t| {
+        stmt.reset();
+
+        try stmt.bindText(1, t.name);
+        try stmt.bindText(2, cat_txt);
+        try stmt.bindDouble(3, @as(f64, t.weight)); // t.weight == weight_per_day from file
+        try stmt.bindInt64(4, @as(i64, t.cycle_days));
+
+        _ = try stmt.step(); // expect .done
+    }
+}
+
+/// Import/sync all tasks from tasks/*.txt into SQLite.
+///
+/// This is safe to call every run.
+/// It updates task config fields but preserves per-task `weight` state.
+pub fn importTasksFromTxt(db: *sqlite.Db, gpa: std.mem.Allocator) !void {
+    try db.exec("BEGIN IMMEDIATE;");
+    errdefer db.exec("ROLLBACK;") catch {};
+
+    // Optional but useful: mirror files -> DB by disabling everything first,
+    // then re-enabling tasks that still exist in the txt files.
+    // If you don’t want that behavior, delete this line.
+    try db.exec("UPDATE tasks SET enabled = 0;");
+
+    try importTasksFileIntoDb(db, gpa, .daily, "tasks/daily.txt");
+    try importTasksFileIntoDb(db, gpa, .weekly, "tasks/weekly.txt");
+    try importTasksFileIntoDb(db, gpa, .monthly, "tasks/monthly.txt");
+    try importTasksFileIntoDb(db, gpa, .quarterly, "tasks/quarterly.txt");
+    try importTasksFileIntoDb(db, gpa, .yearly, "tasks/yearly.txt");
+
+    try db.exec("COMMIT;");
+}
+
+// -----------------------------------------------------------------------
+// TESTS for TIME LOGIC
+// -----------------------------------------------------------------------
+
 test "yyyymmddFromUnixSeconds epoch" {
     var buf: [8]u8 = undefined;
 
@@ -188,3 +276,11 @@ test "yyyymmddFromUnixSeconds epoch" {
     // 1970-12-31 23:59:59 is still 1970-12-31
     try std.testing.expectEqualStrings("19701231", yyyymmddFromUnixSeconds(&buf, 31_535_999));
 }
+
+// -----------------------------------------------------------------------
+// TESTS for BASIC LOGIC
+// -----------------------------------------------------------------------
+
+// -----------------------------------------------------------------------
+// TESTS for SQL LOGIC
+// -----------------------------------------------------------------------
