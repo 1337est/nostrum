@@ -21,6 +21,7 @@ pub const Category = enum {
 };
 
 pub const Task = struct {
+    id: i64 = 0, // DB primary key (0 when loaded from txt)
     name: []const u8, // owned by allocator
     weight: f32, // first number in "w/d"
     cycle_days: u32, // second number in "w/d"
@@ -51,6 +52,28 @@ pub fn todayYYYYMMDD(buf: *[8]u8) []const u8 {
     const ts: i64 = std.time.timestamp(); // seconds since 1970-01-01 UTC
     const unix_seconds: u64 = if (ts <= 0) 0 else @as(u64, @intCast(ts));
     return yyyymmddFromUnixSeconds(buf, unix_seconds);
+}
+
+/// Compute "today day index" (UTC "days" since epoch), stored in meta.last_day
+pub fn todayEpochDayUTC() u64 {
+    const ts: i64 = std.time.timestamp(); // seconds since 1970-01-01 UTC
+    const unix_seconds: u64 = if (ts <= 0) 0 else @as(u64, @intCast(ts));
+    const epoch_seconds = std.time.epoch.EpochSeconds{ .secs = unix_seconds };
+    return @as(u64, @intCast(epoch_seconds.getEpochDay().day));
+}
+
+// -----------------------------------------------------------------------
+// TESTS for TIME LOGIC
+// -----------------------------------------------------------------------
+
+test "yyyymmddFromUnixSeconds epoch" {
+    var buf: [8]u8 = undefined;
+
+    // 1970-01-01
+    try std.testing.expectEqualStrings("19700101", yyyymmddFromUnixSeconds(&buf, 0));
+
+    // 1970-12-31 23:59:59 is still 1970-12-31
+    try std.testing.expectEqualStrings("19701231", yyyymmddFromUnixSeconds(&buf, 31_535_999));
 }
 
 // -----------------------------------------------------------------------
@@ -87,6 +110,7 @@ fn parseAndAppendLine(
     errdefer gpa.free(name);
 
     try list.append(gpa, .{
+        .id = 0,
         .name = name,
         .weight = parsed.weight,
         .cycle_days = parsed.cycle_days,
@@ -189,6 +213,10 @@ pub fn writeJournalFile(ymd: []const u8, content: []const u8) !void {
 }
 
 // -----------------------------------------------------------------------
+// TESTS for BASIC LOGIC
+// -----------------------------------------------------------------------
+
+// -----------------------------------------------------------------------
 // SQL LOGIC
 // -----------------------------------------------------------------------
 
@@ -263,23 +291,127 @@ pub fn importTasksFromTxt(db: *sqlite.Db, gpa: std.mem.Allocator) !void {
     try db.exec("COMMIT;");
 }
 
-// -----------------------------------------------------------------------
-// TESTS for TIME LOGIC
-// -----------------------------------------------------------------------
+fn getLastDay(db: *sqlite.Db) !i64 {
+    var stmt = try db.prepare("SELECT value FROM meta WHERE key='last_day';");
+    defer stmt.finalize();
 
-test "yyyymmddFromUnixSeconds epoch" {
-    var buf: [8]u8 = undefined;
-
-    // 1970-01-01
-    try std.testing.expectEqualStrings("19700101", yyyymmddFromUnixSeconds(&buf, 0));
-
-    // 1970-12-31 23:59:59 is still 1970-12-31
-    try std.testing.expectEqualStrings("19701231", yyyymmddFromUnixSeconds(&buf, 31_535_999));
+    switch (try stmt.step()) {
+        .row => return stmt.columnInt64(0),
+        .done => return 0,
+    }
 }
 
-// -----------------------------------------------------------------------
-// TESTS for BASIC LOGIC
-// -----------------------------------------------------------------------
+pub fn bumpWeightsToToday(db: *sqlite.Db) !void {
+    const today_day_u64 = todayEpochDayUTC();
+    const today_day: i64 = @as(i64, @intCast(today_day_u64));
+
+    var last_day: i64 = try getLastDay(db);
+
+    // First-run behavior:
+    // If last_day == 0 (fresh DB), treat it as "yesterday" so today's run counts as 1 day elapsed
+    // This makes daily tasks due immediately on first run.
+    if (last_day == 0 and today_day > 0) {
+        last_day = today_day - 1;
+    }
+
+    const delta: i64 = today_day - last_day;
+
+    // Same day re-run => delta == 0 => no extra increment
+    if (delta <= 0) {
+        // If clock went backwards, clamp meta to today to avoid negative deltas forever.
+        if (delta < 0) {
+            var fix = try db.prepare("UPDATE meta SET value?1 WHERE key='last_day';");
+            defer fix.finalize();
+            try fix.bindInt64(1, today_day);
+            _ = try fix.step();
+        }
+        return;
+    }
+
+    try db.exec("BEGIN IMMEDIATE;");
+    errdefer db.exec("ROLLBACK;") catch {};
+
+    // weight += weight_per_day * delta_days
+    var upd = try db.prepare("UPDATE tasks SET weight = weight + (weight_per_day * ?1) WHERE enabled = 1;");
+    defer upd.finalize();
+    try upd.bindInt64(1, delta);
+    _ = try upd.step();
+
+    // last_day = today
+    var upd_meta = try db.prepare("UPDATE meta SET value = ?1 WHERE key='last_day';");
+    defer upd_meta.finalize();
+    try upd_meta.bindInt64(1, today_day);
+    _ = try upd_meta.step();
+
+    try db.exec("COMMIT;");
+}
+
+fn categoryFromDb(cat: []const u8) !Category {
+    if (cat.len == 0) return error.BadCategory;
+    return switch (cat[0]) {
+        'D' => .daily,
+        'W' => .weekly,
+        'M' => .monthly,
+        'Q' => .quarterly,
+        'Y' => .yearly,
+        else => error.BadCategory,
+    };
+}
+
+pub fn loadTasksFromDb(gpa: std.mem.Allocator, db: *sqlite.Db) !std.ArrayList(Task) {
+    var list: std.ArrayList(Task) = .empty;
+
+    // Order in precedence: Y -> Q -> M -> W -> D, then by name
+    var stmt = try db.prepare(
+        \\SELECT id, name, category, weight, cycle_days
+        \\FROM tasks
+        \\WHERE enabled = 1
+        \\ORDER BY
+        \\  CASE category
+        \\    WHEN 'Y' THEN 0
+        \\    WHEN 'Q' THEN 1
+        \\    WHEN 'M' THEN 2
+        \\    WHEN 'W' THEN 3
+        \\    WHEN 'D' THEN 4
+        \\    ELSE 5
+        \\  END,
+        \\  name;
+    );
+    defer stmt.finalize();
+
+    while (true) {
+        switch (try stmt.step()) {
+            .row => {
+                const id = stmt.columnInt64(0);
+                const name_txt = stmt.columnText(1);
+                const cat_txt = stmt.columnText(2);
+                const weight_db = stmt.columnDouble(3);
+                const cycle_db = stmt.columnInt64(4);
+
+                const name = try gpa.dupe(u8, name_txt);
+                errdefer gpa.free(name);
+
+                try list.append(gpa, .{
+                    .id = id,
+                    .name = name,
+                    .category = try categoryFromDb(cat_txt),
+                    .weight = @as(f32, @floatCast(weight_db)),
+                    .cycle_days = @as(u32, @intCast(cycle_db)),
+                });
+            },
+            .done => break,
+        }
+    }
+
+    return list;
+}
+
+pub fn markTaskDone(db: *sqlite.Db, task_id: i64) !void {
+    var stmt = try db.prepare("UPDATE tasks SET weight = 0 WHERE id = ?1;");
+    defer stmt.finalize();
+    try stmt.bindInt64(1, task_id);
+    _ = try stmt.step();
+}
 
 // -----------------------------------------------------------------------
 // TESTS for SQL LOGIC

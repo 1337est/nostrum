@@ -37,61 +37,42 @@ pub fn main() !void {
         \\CREATE VIEW IF NOT EXISTS tasks_quarterly AS SELECT * FROM tasks WHERE category='Q';
         \\CREATE VIEW IF NOT EXISTS tasks_yearly    AS SELECT * FROM tasks WHERE category='Y';
     );
-    // Imports tasks from tasks/*.txt into SQLite
-    try nostrum.importTasksFromTxt(&db, gpa);
 
-    // Compute today's date once (UTC)
+    // CLI args
+    const args = try std.process.argsAlloc(gpa);
+    defer std.process.argsFree(gpa, args);
+
+    // One time import command for reading tasks/*.txt
+    // Run: zig build run -- import
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "import")) {
+        try nostrum.importTasksFromTxt(&db, gpa);
+        std.debug.print("Imported tasks/*.txt into sqlite/nostrum.db\n", .{});
+        return;
+    }
+
+    // Mark task done:
+    // Run: zig build run -- done 4
+    if (args.len >= 3 and std.mem.eql(u8, args[1], "done")) {
+        const id = try std.fmt.parseInt(i64, args[2], 10);
+        try nostrum.markTaskDone(&db, id);
+        std.debug.print("Marked task id={d} done (weight reset to 0)\n", .{id});
+        return;
+    }
+
+    // Normal run:
+    // 1) apply missed-day increments
+    try nostrum.bumpWeightsToToday(&db);
+
+    // 2) compute today's date for filename/header
     var date_buf: [8]u8 = undefined;
     const ymd = nostrum.todayYYYYMMDD(&date_buf);
 
-    var daily = try nostrum.loadTasksFromFile(gpa, .daily, "tasks/daily.txt");
-    defer nostrum.freeTasks(gpa, &daily);
+    // 3) load tasks from DB (no txt reads anymore)
+    var tasks = try nostrum.loadTasksFromDb(gpa, &db);
+    defer nostrum.freeTasks(gpa, &tasks);
 
-    var weekly = try nostrum.loadTasksFromFile(gpa, .weekly, "tasks/weekly.txt");
-    defer nostrum.freeTasks(gpa, &weekly);
-
-    var monthly = try nostrum.loadTasksFromFile(gpa, .monthly, "tasks/monthly.txt");
-    defer nostrum.freeTasks(gpa, &monthly);
-
-    var quarterly = try nostrum.loadTasksFromFile(gpa, .quarterly, "tasks/quarterly.txt");
-    defer nostrum.freeTasks(gpa, &quarterly);
-
-    var yearly = try nostrum.loadTasksFromFile(gpa, .yearly, "tasks/yearly.txt");
-    defer nostrum.freeTasks(gpa, &yearly);
-
-    const total =
-        daily.items.len +
-        weekly.items.len +
-        monthly.items.len +
-        quarterly.items.len +
-        yearly.items.len;
-
-    var all = try gpa.alloc(nostrum.Task, total);
-    defer gpa.free(all);
-
-    var i: usize = 0;
-    for (yearly.items) |t| {
-        all[i] = t;
-        i += 1;
-    }
-    for (quarterly.items) |t| {
-        all[i] = t;
-        i += 1;
-    }
-    for (monthly.items) |t| {
-        all[i] = t;
-        i += 1;
-    }
-    for (weekly.items) |t| {
-        all[i] = t;
-        i += 1;
-    }
-    for (daily.items) |t| {
-        all[i] = t;
-        i += 1;
-    }
-
-    const frame = try nostrum.renderTasksFrame(gpa, ymd, all);
+    // 4) render + output
+    const frame = try nostrum.renderTasksFrame(gpa, ymd, tasks.items);
     defer gpa.free(frame);
 
     var stdout_buf: [64 * 1024]u8 = undefined;
@@ -101,5 +82,6 @@ pub fn main() !void {
     try stdout.writeAll(frame);
     try stdout.flush();
 
+    // 5) write to journal
     try nostrum.writeJournalFile(ymd, frame);
 }
