@@ -44,10 +44,13 @@ pub fn main() !void {
 
     // One time import command for reading tasks/*.txt
     // Run: zig build run -- import
-    if (args.len >= 2 and std.mem.eql(u8, args[1], "import")) {
+    const requested_import = (args.len >= 2 and std.mem.eql(u8, args[1], "import"));
+    const empty_db = (try nostrum.tasksCount(&db)) == 0;
+    if (requested_import or empty_db) {
         try nostrum.importTasksFromTxt(&db, gpa);
-        std.debug.print("Imported tasks/*.txt into sqlite/nostrum.db\n", .{});
-        return;
+        if (requested_import) {
+            std.debug.print("Imported tasks/*.txt into sqlite/nostrum.db\n", .{});
+        }
     }
 
     // Mark task done:

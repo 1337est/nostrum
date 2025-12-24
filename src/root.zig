@@ -463,6 +463,16 @@ pub fn markTaskDone(db: *sqlite.Db, task_id: i64) !void {
     _ = try stmt.step();
 }
 
+pub fn tasksCount(db: *sqlite.Db) !i64 {
+    var stmt = try db.prepare("SELECT COUNT(*) FROM tasks;");
+    defer stmt.finalize();
+
+    switch (try stmt.step()) {
+        .row => return stmt.columnInt64(0),
+        .done => return 0,
+    }
+}
+
 // -----------------------------------------------------------------------
 // TESTS for SQL LOGIC
 // -----------------------------------------------------------------------
