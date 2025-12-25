@@ -2,3 +2,4 @@
 zig-out/
 journals/
 sqlite/nostrum.db
+tasks/*.md
