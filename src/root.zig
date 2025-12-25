@@ -25,7 +25,10 @@ pub const Task = struct {
     name: []const u8, // owned by allocator
     weight: f32, // first number in "w/d"
     cycle_days: u32, // second number in "w/d"
-    category: Category,
+    category: Category, // D,W,M,Q,Y
+    due_day: i64 = 0, // initial due date
+    completed_day: ?i64 = null, // completed date
+    next_due_day: i64 = 0, // next time this task is due
 };
 
 // -----------------------------------------------------------------------
@@ -45,6 +48,12 @@ pub fn yyyymmddFromUnixSeconds(buf: *[8]u8, unix_seconds: u64) []const u8 {
     // Exactly 8 chars: YYYYMMDD
     _ = std.fmt.bufPrint(buf, "{d:0>4}{d:0>2}{d:0>2}", .{ year, month, day }) catch unreachable;
     return buf[0..8];
+}
+
+pub fn yyyymmddFromEpochDay(buf: *[8]u8, epoch_day: u64) []const u8 {
+    const secs_per_day: u64 = @as(u64, std.time.epoch.secs_per_day);
+    const unix_seconds: u64 = epoch_day * secs_per_day;
+    return yyyymmddFromUnixSeconds(buf, unix_seconds);
 }
 
 /// Current date "YYYYMMDD" in UTC
@@ -188,9 +197,28 @@ pub fn renderTasksFrame(
 
             const n = taskN(t.weight, t.cycle_days);
 
+            var due_buf: [8]u8 = undefined;
+            var comp_buf: [8]u8 = undefined;
+            var next_buf: [8]u8 = undefined;
+
+            const due_str = if (t.due_day > 0)
+                yyyymmddFromEpochDay(&due_buf, @as(u64, @intCast(t.due_day)))
+            else
+                "--------";
+
+            const comp_str = if (t.completed_day) |cd|
+                yyyymmddFromEpochDay(&comp_buf, @as(u64, @intCast(cd)))
+            else
+                "--------";
+
+            const next_str = if (t.next_due_day > 0)
+                yyyymmddFromEpochDay(&next_buf, @as(u64, @intCast(t.next_due_day)))
+            else
+                "--------";
+
             try w.print(
-                "{c}{d} - [ ] {s:<40} YYYYMMDD : YYYYMMDD : yyyymmdd\n",
-                .{ cat.letter(), n, t.name },
+                "{c}{d} - [ ] ({d}) {s:<32} {s} : {s} : {s}\n",
+                .{ cat.letter(), n, t.id, t.name, due_str, comp_str, next_str },
             );
         }
         if (any) try w.writeByte('\n');
@@ -210,6 +238,12 @@ pub fn writeJournalFile(ymd: []const u8, content: []const u8) !void {
     defer file.close();
 
     try file.writeAll(content);
+}
+
+fn daysUntilWeight(target_weight: f64, weight_per_day: f64) i64 {
+    // weight_per_day is CHECKed > 0 in schema, so divide is safe.
+    const days_f = std.math.ceil(target_weight / weight_per_day);
+    return @as(i64, @intFromFloat(days_f));
 }
 
 // -----------------------------------------------------------------------
@@ -315,33 +349,43 @@ pub fn bumpWeightsToToday(db: *sqlite.Db) !void {
     }
 
     const delta: i64 = today_day - last_day;
-
-    // Same day re-run => delta == 0 => no extra increment
-    if (delta <= 0) {
+    if (delta < 0) {
         // If clock went backwards, clamp meta to today to avoid negative deltas forever.
-        if (delta < 0) {
-            var fix = try db.prepare("UPDATE meta SET value?1 WHERE key='last_day';");
-            defer fix.finalize();
-            try fix.bindInt64(1, today_day);
-            _ = try fix.step();
-        }
+        var fix = try db.prepare("UPDATE meta SET value?1 WHERE key='last_day';");
+        defer fix.finalize();
+        try fix.bindInt64(1, today_day);
+        _ = try fix.step();
         return;
     }
 
     try db.exec("BEGIN IMMEDIATE;");
     errdefer db.exec("ROLLBACK;") catch {};
 
-    // weight += weight_per_day * delta_days
-    var upd = try db.prepare("UPDATE tasks SET weight = weight + (weight_per_day * ?1) WHERE enabled = 1;");
-    defer upd.finalize();
-    try upd.bindInt64(1, delta);
-    _ = try upd.step();
+    if (delta > 0) {
+        // 1) weight += weight_per_day * delta_days
+        var upd = try db.prepare("UPDATE tasks SET weight = weight + (weight_per_day * ?1) WHERE enabled = 1;");
+        defer upd.finalize();
+        try upd.bindInt64(1, delta);
+        _ = try upd.step();
 
-    // last_day = today
-    var upd_meta = try db.prepare("UPDATE meta SET value = ?1 WHERE key='last_day';");
-    defer upd_meta.finalize();
-    try upd_meta.bindInt64(1, today_day);
-    _ = try upd_meta.step();
+        // 2) last_day = today
+        var upd_meta = try db.prepare("UPDATE meta SET value = ?1 WHERE key='last_day';");
+        defer upd_meta.finalize();
+        try upd_meta.bindInt64(1, today_day);
+        _ = try upd_meta.step();
+    }
+
+    // 3) initialize start_day for new tasks
+    // If delta > 0: start_day = today - delta (so weight matches elapsed days)
+    // If delta == 0: start_day = today
+    const start_init = if (delta > 0) (today_day - delta) else today_day;
+
+    var init = try db.prepare("UPDATE tasks SET start_day = ?1 WHERE start_day = 0;");
+    try init.bindInt64(1, start_init);
+    _ = try init.step();
+
+    // 4) recompute due_date / next_due_day
+    try recomputeDueFields(db);
 
     try db.exec("COMMIT;");
 }
@@ -410,7 +454,7 @@ pub fn loadDueTasksFromDb(gpa: std.mem.Allocator, db: *sqlite.Db) !std.ArrayList
     var list: std.ArrayList(Task) = .empty;
 
     var stmt = try db.prepare(
-        \\SELECT id, name, category, weight, cycle_days
+        \\SELECT id, name, category, weight, cycle_days, due_day, completed_day, next_due_day
         \\FROM tasks
         \\WHERE enabled = 1
         \\  AND weight >= CAST(cycle_days AS REAL)
@@ -437,7 +481,12 @@ pub fn loadDueTasksFromDb(gpa: std.mem.Allocator, db: *sqlite.Db) !std.ArrayList
                 const cat_txt = stmt.columnText(2);
                 const weight_db = stmt.columnDouble(3);
                 const cycle_db = stmt.columnInt64(4);
-
+                const due_day = stmt.columnInt64(5);
+                const completed_day: ?i64 = if (stmt.columnIsNull(6))
+                    null
+                else
+                    stmt.columnInt64(6);
+                const next_due_day = stmt.columnInt64(7);
                 const name = try gpa.dupe(u8, name_txt);
                 errdefer gpa.free(name);
 
@@ -447,6 +496,9 @@ pub fn loadDueTasksFromDb(gpa: std.mem.Allocator, db: *sqlite.Db) !std.ArrayList
                     .category = try categoryFromDb(cat_txt),
                     .weight = @as(f32, @floatCast(weight_db)),
                     .cycle_days = @as(u32, @intCast(cycle_db)),
+                    .due_day = due_day,
+                    .completed_day = completed_day,
+                    .next_due_day = next_due_day,
                 });
             },
             .done => break,
@@ -456,11 +508,93 @@ pub fn loadDueTasksFromDb(gpa: std.mem.Allocator, db: *sqlite.Db) !std.ArrayList
     return list;
 }
 
+fn recomputeDueFields(db: *sqlite.Db) !void {
+    var sel = try db.prepare(
+        \\SELECT id, start_day, weight_per_day, cycle_days, weight
+        \\FROM tasks
+        \\WHERE enabled = 1;
+    );
+    defer sel.finalize();
+
+    var upd = try db.prepare(
+        \\UPDATE tasks
+        \\SET due_day = ?1,
+        \\    next_due_day = ?2
+        \\WHERE id = ?3;
+    );
+    defer upd.finalize();
+
+    while (true) {
+        switch (try sel.step()) {
+            .row => {
+                const id = sel.columnInt64(0);
+                const start_day = sel.columnInt64(1);
+                const wpd = sel.columnDouble(2);
+                const cycle_days_i64 = sel.columnInt64(3);
+                const weight = sel.columnDouble(4);
+
+                if (start_day == 0) continue; // not initialized yet
+
+                const cycle_days_f = @as(f64, @floatFromInt(cycle_days_i64));
+
+                // initial due day (k=1)
+                const d1 = daysUntilWeight(cycle_days_f, wpd);
+                const due_day = start_day + d1;
+
+                // N = floor(weight / cycle_days)
+                const n_f = @floor(weight / cycle_days_f);
+                const n: i64 = if (n_f < 0) 0 else @as(i64, @intFromFloat(n_f));
+
+                // next due is k = (N+1)
+                const next_weight = @as(f64, @floatFromInt(n + 1)) * cycle_days_f;
+                const dn = daysUntilWeight(next_weight, wpd);
+                const next_due_day = start_day + dn;
+
+                upd.reset();
+                try upd.bindInt64(1, due_day);
+                try upd.bindInt64(2, next_due_day);
+                try upd.bindInt64(3, id);
+                _ = try upd.step();
+            },
+            .done => break,
+        }
+    }
+}
+
 pub fn markTaskDone(db: *sqlite.Db, task_id: i64) !void {
-    var stmt = try db.prepare("UPDATE tasks SET weight = 0 WHERE id = ?1;");
-    defer stmt.finalize();
-    try stmt.bindInt64(1, task_id);
-    _ = try stmt.step();
+    const today_day: i64 = @as(i64, @intCast(todayEpochDayUTC()));
+
+    // Need weight_per_day and cycle_days to compute the next due date after reset
+    var sel = try db.prepare("SELECT weight_per_day, cycle_days FROM tasks WHERE id = ?1;");
+    defer sel.finalize();
+    try sel.bindInt64(1, task_id);
+
+    if ((try sel.step()) != .row) return; // no such task
+
+    const wpd = sel.columnDouble(0);
+    const cycle_days_i64 = sel.columnInt64(1);
+    const cycle_days_f = @as(f64, @floatFromInt(cycle_days_i64));
+
+    const d1 = daysUntilWeight(cycle_days_f, wpd);
+    const due_day = today_day + d1;
+    const next_due_day = due_day; // after reset, N=0
+
+    var upd = try db.prepare(
+        \\UPDATE tasks
+        \\SET weight = 0,
+        \\    completed_day = ?1,
+        \\    start_day = ?1,
+        \\    due_day = ?2,
+        \\    next_due_day = ?3
+        \\WHERE id = ?4;
+    );
+    defer upd.finalize();
+
+    try upd.bindInt64(1, today_day);
+    try upd.bindInt64(2, due_day);
+    try upd.bindInt64(3, next_due_day);
+    try upd.bindInt64(4, task_id);
+    _ = try upd.step();
 }
 
 pub fn tasksCount(db: *sqlite.Db) !i64 {

@@ -28,6 +28,10 @@ pub fn main() !void {
         \\  cycle_days     INTEGER NOT NULL CHECK(cycle_days > 0),
         \\  weight         REAL NOT NULL DEFAULT 0,
         \\  enabled        INTEGER NOT NULL DEFAULT 1,
+        \\  start_day      INTEGER NOT NULL DEFAULT 0,
+        \\  due_day        INTEGER NOT NULL DEFAULT 0,
+        \\  completed_day  INTEGER,
+        \\  next_due_day   INTEGER NOT NULL DEFAULT 0,
         \\  UNIQUE(category, name)
         \\);
         \\

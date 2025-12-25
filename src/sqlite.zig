@@ -143,4 +143,8 @@ pub const Stmt = struct {
     pub fn columnDouble(self: *Stmt, col: c_int) f64 {
         return c.sqlite3_column_double(self.stmt, col);
     }
+
+    pub fn columnIsNull(self: *Stmt, col: c_int) bool {
+        return c.sqlite3_column_type(self.stmt, col) == c.SQLITE_NULL;
+    }
 };
