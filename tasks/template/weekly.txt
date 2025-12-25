@@ -1,5 +1,5 @@
 Name iteration/cycle (enum(dayofweek,...) enum(dayofweek,...))
-Trash 2/7 ((1,2) (4,5))
+Trash 1/7 ((1,2) (4,5))
 Recycling 1/7 ((1,2))
 Adults_Laundry 1/7 ((5,6,7))
 Kids_Laundry 1/7 ((5,6,7))

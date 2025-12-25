@@ -232,7 +232,7 @@ pub fn writeJournalFile(ymd: []const u8, content: []const u8) !void {
     try std.fs.cwd().makePath("journals");
 
     var filename_buf: [64]u8 = undefined;
-    const path = try std.fmt.bufPrint(&filename_buf, "journals/{s}.md", .{ymd});
+    const path = try std.fmt.bufPrint(&filename_buf, "tasks/{s}.md", .{ymd});
 
     var file = try std.fs.cwd().createFile(path, .{ .truncate = true });
     defer file.close();
@@ -303,7 +303,7 @@ fn importTasksFileIntoDb(
     }
 }
 
-/// Import/sync all tasks from tasks/*.txt into SQLite.
+/// Import/sync all tasks from tasks/template/*.txt into SQLite.
 ///
 /// This is safe to call every run.
 /// It updates task config fields but preserves per-task `weight` state.
@@ -316,11 +316,11 @@ pub fn importTasksFromTxt(db: *sqlite.Db, gpa: std.mem.Allocator) !void {
     // If you don’t want that behavior, delete this line.
     try db.exec("UPDATE tasks SET enabled = 0;");
 
-    try importTasksFileIntoDb(db, gpa, .daily, "tasks/daily.txt");
-    try importTasksFileIntoDb(db, gpa, .weekly, "tasks/weekly.txt");
-    try importTasksFileIntoDb(db, gpa, .monthly, "tasks/monthly.txt");
-    try importTasksFileIntoDb(db, gpa, .quarterly, "tasks/quarterly.txt");
-    try importTasksFileIntoDb(db, gpa, .yearly, "tasks/yearly.txt");
+    try importTasksFileIntoDb(db, gpa, .daily, "tasks/template/daily.txt");
+    try importTasksFileIntoDb(db, gpa, .weekly, "tasks/template/weekly.txt");
+    try importTasksFileIntoDb(db, gpa, .monthly, "tasks/template/monthly.txt");
+    try importTasksFileIntoDb(db, gpa, .quarterly, "tasks/template/quarterly.txt");
+    try importTasksFileIntoDb(db, gpa, .yearly, "tasks/template/yearly.txt");
 
     try db.exec("COMMIT;");
 }
