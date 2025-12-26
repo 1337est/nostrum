@@ -12,7 +12,7 @@
 |                                                                                              |
 
 
-| Start - Streak X Days                        | Finish - Streak Y Days                        |
+| Journal Start - Streak X Days                | Journal Finish - Streak Y Days                |
 | YYYYMMDD : yyyymmdd      YYYYMMDD : yyyymmdd | YYYYMMDD : yyyymmdd       YYYYMMDD : yyyymmdd |
 | -------------------------------------------- | --------------------------------------------- |
 | HHMM : hhmm                                  | HHMM : hhmm                                   |
@@ -70,11 +70,11 @@ This is not a serious app and is mostly for learning purposes. The above is simp
 
 Here's a basic template of how I see tasks currently. Yearly tasks are higher in precedence than Quarterly tasks, which are higher than Monthly tasks, etc. The N is the weight associated with when that task was due. The weight of tasks only shifts task precedence within a category.
 
-- YYYYMMDD : yyyymmdd
-    - Top YYYYMMDD is the date for the current day.
-    - Left YYYYMMDD is the initial due date.
-    - Middle YYYYMMDD is the completed date.
-    - Right yyyymmdd is the next due date.
+- YYYYMMDD and yyyymmdd
+    - Top/Header YYYYMMDD is the date for the current day.
+    - Left YYYYMMDD in active tasks is the initial due date.
+    - Middle YYYYMMDD in active tasks is the completed date.
+    - Right yyyymmdd in active tasks is the next due date.
 - C in CN
     - C stands for category and is the letter before the N and can be Y, Q, M, W, or D. These are symbols for Yearly, Quarterly, Monthly, Weekly, and Daily tasks.
 - N in CN
@@ -117,9 +117,13 @@ Here's a basic template of how I see tasks currently. Yearly tasks are higher in
             - System and files backup. w = 1. (1 / 365). Notification happens when above 1.0. Persists until completed.
     - 0 <= N < 1 : means the task is not shown and is still iterating till its due date.
     - 1 <= N < 2 : means the task is due and should be done at your earliest convenience.
-    - 2 <= N     : means the task is past it's initial due date, and has arrived at its second, third, fourth, etc. due date still without being done once. Make time for this task and complete it now! Once a task is completed, the weight is reset to 0, and is incremented at the regular rate again. Tasks should therefore only be checked when they are fully completed, not in progress or "almost" done...
+    - 2 <= N     : means the task is past it's initial due date, and has arrived at its second, third, fourth, etc. due date still without being done once. Make time for this task and complete it now! Once a task is completed, the weight is reset to 0, and is incremented at the regular rate again as determined by w / d. Tasks should therefore only be checked when they are fully completed, not in progress or "almost" done...
 
-## Notes
+### Current development
+
+The tasks are currently stored in a text file and each of the separate categories defined there should have their own parsers associated with said text file. This is how the database is created. I should consider using xml format instead of a plain .txt file, and I think I want the paradigm to be mostly whatever can be most easily created programmatically. This means that I want the parsing engine to be compatible with varying complexities depending on my needs for a certain category. These categories and their associated elements should simply be taken "as is", meaning there shouldn't be any (remove this, and add these things). The only time this may be necessary is when creating the markdown file. Currently the markdown file is simply being put directly into a .md file without any formatting, but this will be updated when I find the time to fix it.
+
+## Journals & Notes
 
 ```
 | Start - Streak X Days                        | Finish - Streak Y Days                        |
@@ -156,7 +160,7 @@ Here's a basic template of how I see tasks currently. Yearly tasks are higher in
 |                                                                                              |
 ```
 
-Start is how you start your day. Finish is how you finish your day. Notes are any notes you have during the day. When you wake up and before you go to bed, you should be able to write a quick journaling of how you feel, dreams, accomplishments, or whatever you want really. The Streak X/Y/Z is how often you've continued the streak of journaling for either the Start, Finish, or Notes part of your day and are separate journaling streaks. The YYYYMMDD : yyyymmdd to the left and right is the beginning and ending date of that written note. The HHMM : hhmm above and below every note is the beginning and ending time of that written note. The beginning date is on the left and the date documented is when you begin editing the note. The beginning time is on top and the time documented is when you begin editing the note. The ending date is on the right and the date documented is when the note was closed. The ending time is on bottom and the time documented is when the note was closed. The same rules pretty much apply to Notes as Start and Finish, other than: You can have many different Notes for a day. I might want to include a "tag" feature for my notes so I can easily search through all my notes for certain "tags". This would be done for Start, Finish, and Notes. Editing any note would allow me to change the contents, or the tag. Many tags can be associated to a note.
+Start is how you start your day. Finish is how you finish your day. I always want to finish what I start. Notes are any notes you have during the day. When you wake up and before you go to bed, you should be able to write a quick journaling of how you feel, dreams, accomplishments, or whatever you want really. The Streak X/Y/Z is how often you've continued the streak of journaling for either the Start, Finish, or Notes part of your day and are separate journaling streaks. There is no template and you're expected to just write down what you want. The YYYYMMDD : yyyymmdd to the left and right is the beginning and ending date of that written note. The HHMM : hhmm above and below every note is the beginning and ending time of that written note. The beginning date is on the left and the date documented is when you begin editing the note. The beginning time is on top and the time documented is when you begin editing the note. The ending date is on the right and the date documented is when the note was closed. The ending time is on bottom and the time documented is when the note was closed. The same rules pretty much apply to Notes as Start and Finish, other than: You can have many different Notes for a day. I might want to include a "tag" feature for my notes so I can easily search through all my notes for certain "tags". This would be done for Start, Finish, and Notes. Editing any note would allow me to change the contents, or the tag. Many tags can be associated to a note.
 
 - YYYYMMDD : yyyymmdd
     - Left YYYYMMDD is the initial date of note creation.
